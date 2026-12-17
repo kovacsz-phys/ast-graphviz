@@ -1,0 +1,22 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Pytest
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Generated Graphviz images
+*_ast.png
+*_cfg.png
+
+# Backup files
+*.bak
+*.bak_*
+
+# IDE files
+.vscode/
+.idea/
