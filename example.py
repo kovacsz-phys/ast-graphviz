@@ -234,3 +234,24 @@ def process_values(values):
 
     return total
 
+def process_file(filename):
+    file = None
+
+    try:
+        file = open(filename, "r")
+        content = file.read()
+
+    except FileNotFoundError:
+        print("File not found")
+        raise
+
+    else:
+        print("File processed successfully")
+
+    finally:
+        if file is not None:
+            file.close()
+
+        print("Processing finished")
+
+    return content

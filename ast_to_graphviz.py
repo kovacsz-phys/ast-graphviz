@@ -648,856 +648,732 @@ class ASTGraphBuilder:
 
 class CFGBuilder:
 
+    def __init__(self, function_name, exception_level='standard'):
+        valid_levels = {"basic", "standard", "comprehensive"}
+        if exception_level not in valid_levels:
+            raise ValueError(
+                f"Invalid exception level {exception_level!r}. "
+                f"Choose from {sorted(valid_levels)}."
+            )
 
-
-    def __init__(self, function_name):
-
-
+        self.exception_level = exception_level
 
         self.graph = Digraph(function_name, format="png")
-
-
-
         self.graph.attr(
-
             rankdir="TB",
-
             label=f"Control-flow graph: {function_name}",
-
             labelloc="t",
-
             fontsize="18",
-
             compound="true",
-
             newrank="true",
-
             nodesep="0.75",
-
             ranksep="1.0",
-
-            splines="spline",
-
+            splines="curved",
             outputorder="edgesfirst",
-
-            pad="0.4"
-
+            pad="0.4",
         )
-
-
-
+        self.graph.attr("node", fontname="Arial", margin="0.14,0.09")
         self.graph.attr(
-
-            "node",
-
-            fontname="Arial",
-
-            margin="0.14,0.09"
-
+            "edge", fontname="Arial", fontsize="10", arrowsize="0.8"
         )
-
-
-
-        self.graph.attr(
-
-            "edge",
-
-            fontname="Arial",
-
-            fontsize="10",
-
-            arrowsize="0.8"
-
-        )
-
-
 
         self.counter = 0
-
         self.cluster_counter = 0
-
         self.cluster_stack = []
-
-
+        # Each frame represents one lexical finally suite.  Transfers leaving
+        # that suite register here and are resumed after the shared suite runs.
+        self.finally_stack = []
+        # Each exception target is (node_id, finally_stack_depth).
+        self.exception_stack = []
+        self.exception_incoming = {}
+        # Gateways are local collection points for exceptional paths.
+        self.exception_gateways = set()
+        self.unhandled_exception_node = None
+        self.exception_exit_node = None
+        # Track emitted CFG edges to avoid visually identical duplicates.
+        self.emitted_edges = set()
 
         self.graph.node(
-
-            "entry", "START",
-
-            shape="oval",
-
-            style="filled",
-
+            "entry", "START", shape="oval", style="filled",
             fillcolor="lightgreen"
-
         )
-
-
-
         self.graph.node(
-
-            "exit", "END",
-
-            shape="oval",
-
-            style="filled",
-
+            "exit", "END", shape="oval", style="filled",
             fillcolor="lightcoral"
-
         )
 
-
-
-    # ----------------------------------------
-
-    # CREATE A NEW GRAPH NODE
-
-    # ----------------------------------------
-
-
-
-    def new_node(self, label, shape="box", color="white"):
-
-
-
+    def new_node(
+        self, label, shape="box", color="white", global_node=False
+    ):
         node_id = f"node{self.counter}"
-
         self.counter += 1
 
-
-
-        target = (
-
-            self.cluster_stack[-1]
-
-            if self.cluster_stack
-
-            else self.graph
-
-        )
-
-
+        if global_node:
+            target = self.graph
+        else:
+            target = self.cluster_stack[-1] if self.cluster_stack else self.graph
 
         target.node(
-
-            node_id,
-
-            label,
-
-            shape=shape,
-
-            style="filled",
-
-            fillcolor=color
-
+            node_id, label, shape=shape, style="filled", fillcolor=color
         )
-
-
-
         return node_id
 
-
-
-    # ----------------------------------------
-
-    # CONNECT INCOMING EDGES
-
-    # ----------------------------------------
-
-
-
-    def connect(self, incoming, target):
-
-
-
+    def connect(
+        self, incoming, target, exceptional=False,
+        layout_constraint=None,
+    ):
+        """Connect CFG nodes with distinct normal and exceptional routing."""
         for source, label in incoming:
+            is_exceptional = exceptional or label in {
+                "POSSIBLE EXCEPTION",
+                "EXCEPTION",
+                "NO MATCH",
+            }
 
+            # Multiple control-flow continuations can converge on the
+            # same edge. Such an edge only needs to appear once in the CFG.
+            edge_key = (source, target, label, is_exceptional)
 
+            if edge_key in self.emitted_edges:
+                continue
 
-            self.graph.edge(
+            self.emitted_edges.add(edge_key)
 
-                source,
+            attributes = {"label": label or ""}
 
-                target,
+            if is_exceptional:
+                attributes.update(
+                    color="#c0392b",
+                    fontcolor="#c0392b",
+                    style="dashed",
+                    penwidth="1.5",
+                    # Most exceptional edges should not affect node ranking.
+                    # Local gateway connections help Graphviz place
+                    # related exception nodes together. Long-range
+                    # propagation edges stay outside the main ranks.
+                    constraint=(
+                        "true" if (
+                            layout_constraint
+                            if layout_constraint is not None
+                            else target in self.exception_gateways
+                        ) else "false"
+                    ),
+                    weight=(
+                        "2" if (
+                            layout_constraint
+                            if layout_constraint is not None
+                            else target in self.exception_gateways
+                        ) else "0"
+                    ),
+                )
 
-                label=label or ""
-
-            )
-
-
-
-    # ----------------------------------------
-
-    # BUILD A VISUAL BRANCH CLUSTER
-
-    # ----------------------------------------
-
-
-
-    # ----------------------------------------
-
-    # BUILD A VISUAL BRANCH CLUSTER
-
-    # ----------------------------------------
-
-
-
-    # ----------------------------------------
-
-    # BUILD A VISUAL BRANCH CLUSTER
-
-    # ----------------------------------------
-
-
-
-    # ----------------------------------------
-
-    # BUILD A VISUAL BRANCH CLUSTER
-
-    # ----------------------------------------
-
-
+            self.graph.edge(source, target, **attributes)
 
     def build_cluster(
-
         self,
-
         statements,
-
         incoming,
-
         label,
-
         color,
-
         loop_context=None,
-
         entry_label=None,
-
-        entry_color="lightblue"
-
+        entry_color="lightblue",
+        exception_gateway=None,
     ):
-
-
-
-        if not statements and entry_label is None:
-
+        if (
+            not statements
+            and entry_label is None
+            and exception_gateway is None
+        ):
             return incoming
 
-
-
         cluster_id = f"cluster_{self.cluster_counter}"
-
         self.cluster_counter += 1
-
-
-
-        # Use a different palette for each nesting depth.
-
         palette = [
-
-            ("#eaf8ea", "#398439"),  # Outer: green
-
-            ("#eaf2ff", "#3973ac"),  # Nested: blue
-
-            ("#fff5df", "#b88632"),  # Deeper: yellow
-
-            ("#f3eaff", "#8050a0"),  # Deeper: purple
-
-            ("#ffeaea", "#b34b4b"),  # Deeper: red
-
+            ("#eaf8ea", "#398439"),
+            ("#eaf2ff", "#3973ac"),
+            ("#fff5df", "#b88632"),
+            ("#f3eaff", "#8050a0"),
+            ("#ffeaea", "#b34b4b"),
         ]
-
-
-
         depth = len(self.cluster_stack)
-
-        fill_color, border_color = palette[
-
-            min(depth, len(palette) - 1)
-
-        ]
-
-
-
-        parent = (
-
-            self.cluster_stack[-1]
-
-            if self.cluster_stack
-
-            else self.graph
-
-        )
-
-
+        fill_color, border_color = palette[min(depth, len(palette) - 1)]
+        parent = self.cluster_stack[-1] if self.cluster_stack else self.graph
 
         with parent.subgraph(name=cluster_id) as cluster:
-
-
-
             cluster.attr(
-
                 label=label,
-
                 labelloc="t",
-
                 labeljust="l",
-
                 style="rounded,filled",
-
                 color=border_color,
-
                 fillcolor=fill_color,
-
                 penwidth="2",
-
                 fontname="Arial",
-
                 fontsize="12",
-
-                margin="24"
-
+                margin="24",
             )
-
-
-
             self.cluster_stack.append(cluster)
-
-
-
+            gateway_added = False
             try:
-
-
+                # Create the exception collector inside its owning cluster.
+                # All exceptions from this block converge here before being
+                # forwarded to the try statement's dispatch node.
+                if exception_gateway is not None:
+                    gateway = self.new_node(
+                        "EXCEPTION GATEWAY",
+                        shape="diamond",
+                        color="mistyrose",
+                    )
+                    exception_gateway.append(gateway)
+                    self.exception_gateways.add(gateway)
+                    self.exception_stack.append(
+                        (gateway, len(self.finally_stack))
+                    )
+                    gateway_added = True
 
                 if entry_label is not None:
-
-
-
-                    entry_node = self.new_node(
-
-                        entry_label,
-
-                        color=entry_color
-
-                    )
-
-
-
+                    entry_node = self.new_node(entry_label, color=entry_color)
                     self.connect(incoming, entry_node)
-
-
-
                     exits = self.build_block(
-
-                        statements,
-
-                        [(entry_node, None)],
-
-                        loop_context
-
+                        statements, [(entry_node, None)], loop_context
                     )
-
-
-
                 else:
-
-
-
-                    exits = self.build_block(
-
-                        statements,
-
-                        incoming,
-
-                        loop_context
-
-                    )
-
-
-
+                    exits = self.build_block(statements, incoming, loop_context)
             finally:
-
+                if gateway_added:
+                    self.exception_stack.pop()
                 self.cluster_stack.pop()
-
-
-
         return exits
 
-
-
-    def build_block(self, statements, incoming, loop_context=None):
-
-
-
-        for statement in statements:
-
-
-
-            # --------------------------------
-
-            # IF / ELIF / ELSE
-
-            # --------------------------------
-
-
-
-            if isinstance(statement, ast.If):
-
-
-
-                condition = ast.unparse(statement.test)
-
-
-
-                condition_node = self.new_node(
-
-                    f"IF: {condition}",
-
-                    shape="diamond",
-
-                    color="lightyellow"
-
-                )
-
-
-
-                self.connect(incoming, condition_node)
-
-
-
-                true_exits = self.build_cluster(
-
-                    statement.body,
-
-                    [(condition_node, "TRUE")],
-
-                    f"TRUE: {condition}",
-
-                    "honeydew",
-
-                    loop_context
-
-                )
-
-
-
-                false_exits = self.build_cluster(
-
-                    statement.orelse,
-
-                    [(condition_node, "FALSE")],
-
-                    f"FALSE: {condition}",
-
-                    "mistyrose",
-
-                    loop_context
-
-                )
-
-
-
-                incoming = true_exits + false_exits
-
-
-
-            # --------------------------------
-
-            # WHILE LOOP
-
-            # --------------------------------
-
-
-
-            elif isinstance(statement, ast.While):
-
-
-
-                condition = ast.unparse(statement.test)
-
-
-
-                condition_node = self.new_node(
-
-                    f"WHILE: {condition}",
-
-                    shape="diamond",
-
-                    color="lightyellow"
-
-                )
-
-
-
-                self.connect(incoming, condition_node)
-
-
-
-                current_loop = {
-
-                    "breaks": [],
-
-                    "continue_target": condition_node
-
-                }
-
-
-
-                body_exits = self.build_cluster(
-
-                    statement.body,
-
-                    [(condition_node, "TRUE")],
-
-                    f"WHILE BODY: {condition}",
-
-                    "honeydew",
-
-                    current_loop
-
-                )
-
-
-
-                self.connect(body_exits, condition_node)
-
-
-
-                false_exits = self.build_cluster(
-
-                    statement.orelse,
-
-                    [(condition_node, "FALSE")],
-
-                    f"WHILE ELSE: {condition}",
-
-                    "mistyrose",
-
-                    loop_context
-
-                )
-
-
-
-                incoming = false_exits + current_loop["breaks"]
-
-
-
-            # --------------------------------
-
-            # FOR LOOP
-
-            # --------------------------------
-
-
-
-            elif isinstance(statement, ast.For):
-
-
-
-                target = ast.unparse(statement.target)
-
-                iterable = ast.unparse(statement.iter)
-
-
-
-                iterator_node = self.new_node(
-
-                    f"ITERATOR: iter({iterable})",
-
-                    color="lightcyan"
-
-                )
-
-
-
-                self.connect(incoming, iterator_node)
-
-
-
-                condition_node = self.new_node(
-
-                    f"FOR: next item for {target}?",
-
-                    shape="diamond",
-
-                    color="lightyellow"
-
-                )
-
-
-
-                self.graph.edge(iterator_node, condition_node)
-
-
-
-                current_loop = {
-
-                    "breaks": [],
-
-                    "continue_target": condition_node
-
-                }
-
-
-
-                body_exits = self.build_cluster(
-
-                    statement.body,
-
-                    [(condition_node, "TRUE")],
-
-                    f"FOR BODY: {target} in {iterable}",
-
-                    "honeydew",
-
-                    current_loop,
-
-                    entry_label=f"{target} = next item",
-
-                    entry_color="lightblue"
-
-                )
-
-
-
-                self.connect(body_exits, condition_node)
-
-
-
-                false_exits = self.build_cluster(
-
-                    statement.orelse,
-
-                    [(condition_node, "FALSE")],
-
-                    f"FOR ELSE: {target} in {iterable}",
-
-                    "mistyrose",
-
-                    loop_context
-
-                )
-
-
-
-                incoming = false_exits + current_loop["breaks"]
-
-
-
-            # --------------------------------
-
-            # BREAK
-
-            # --------------------------------
-
-
-
-            elif isinstance(statement, ast.Break):
-
-
-
-                if loop_context is None:
-
-                    raise ValueError(
-
-                        "'break' encountered outside a supported loop"
-
-                    )
-
-
-
-                node = self.new_node(
-
-                    "BREAK",
-
-                    color="lightcoral"
-
-                )
-
-
-
-                self.connect(incoming, node)
-
-
-
-                loop_context["breaks"].append((node, None))
-
-
-
-                incoming = []
-
-
-
-            # --------------------------------
-
-            # CONTINUE
-
-            # --------------------------------
-
-
-
-            elif isinstance(statement, ast.Continue):
-
-
-
-                if loop_context is None:
-
-                    raise ValueError(
-
-                        "'continue' encountered outside a supported loop"
-
-                    )
-
-
-
-                node = self.new_node(
-
-                    "CONTINUE",
-
-                    color="lightblue"
-
-                )
-
-
-
-                self.connect(incoming, node)
-
-
-
-                self.graph.edge(
-
-                    node,
-
-                    loop_context["continue_target"],
-
-                    label="NEXT ITERATION"
-
-                )
-
-
-
-                incoming = []
-
-
-
-            # --------------------------------
-
-            # RETURN
-
-            # --------------------------------
-
-
-
-            elif isinstance(statement, ast.Return):
-
-
-
-                value = (
-
-                    ast.unparse(statement.value)
-
-                    if statement.value is not None
-
-                    else "None"
-
-                )
-
-
-
-                node = self.new_node(
-
-                    f"RETURN: {value}",
-
-                    color="lightblue"
-
-                )
-
-
-
-                self.connect(incoming, node)
-
-
-
-                self.graph.edge(node, "exit")
-
-
-
-                incoming = []
-
-
-
-            # --------------------------------
-
-            # OTHER STATEMENTS
-
-            # --------------------------------
-
-
-
-            else:
-
-
-
-                label = ast.unparse(statement)
-
-
-
-                node = self.new_node(
-
-                    label,
-
-                    color="white"
-
-                )
-
-
-
-                self.connect(incoming, node)
-
-
-
-                incoming = [(node, None)]
-
-
-
-        return incoming
-
-
-
-    # ----------------------------------------
-
-    # BUILD COMPLETE CONTROL-FLOW GRAPH
-
-    # ----------------------------------------
-
-
-
-    def build(self, function):
-
-
-
-        remaining = self.build_block(
-
-            function.body,
-
-            [("entry", None)]
-
+    def _run_finalizers(self, incoming, target_depth, continuation):
+        """Register a pending transfer at its innermost shared finally suite.
+
+        The suite itself is built once, when its owning try statement has
+        finished discovering all normal and abrupt exits.
+        """
+        if len(self.finally_stack) <= target_depth:
+            continuation(incoming)
+            return
+
+        frame = self.finally_stack[-1]
+        frame["requests"].append((list(incoming), target_depth, continuation))
+
+    def _build_shared_finally(self, frame, loop_context):
+        """Build one finally body for all transfers leaving its try statement."""
+        requests = frame["requests"]
+        if not requests:
+            return
+
+        combined_incoming = [
+            edge
+            for incoming, _, _ in requests
+            for edge in incoming
+        ]
+
+        # Give all pending continuations one explicit visual entry point.
+        finally_entry = self.new_node(
+            "FINALLY ENTRY",
+            shape="diamond",
+            color="lemonchiffon",
+        )
+        self.connect(combined_incoming, finally_entry)
+
+        # Exceptions raised inside this FINALLY suite first converge on
+        # a gateway belonging to the FINALLY cluster.
+        finally_exception_gateway = []
+
+        saved_exception_stack = self.exception_stack
+        outer_exception = frame["exception_target"]
+
+        self.exception_stack = (
+            [outer_exception] if outer_exception is not None else []
         )
 
+        try:
+            exits = self.build_cluster(
+                frame["body"],
+                [(finally_entry, None)],
+                "FINALLY",
+                "lemonchiffon",
+                loop_context,
+                exception_gateway=finally_exception_gateway,
+            )
+        finally:
+            self.exception_stack = saved_exception_stack
 
+        # Forward exceptional completion only if the FINALLY body can
+        # actually raise. Preserve any enclosing finally suites.
+        if finally_exception_gateway:
+            gateway = finally_exception_gateway[0]
 
+            if self.exception_incoming.get(gateway, False):
+                if outer_exception is not None:
+                    target, target_depth = outer_exception
+                    self.exception_incoming[target] = True
+                else:
+                    target = self._unhandled_exception()
+                    target_depth = 0
+
+                self._run_finalizers(
+                    [(gateway, "EXCEPTION")],
+                    target_depth,
+                    lambda pending: self.connect(
+                        pending, target, exceptional=True
+                    ),
+                )
+
+        # The shared cleanup may resume several possible continuations.
+        # This remains a conservative, path-insensitive CFG approximation.
+        for _, target_depth, continuation in requests:
+            self._run_finalizers(exits, target_depth, continuation)
+
+    def _unhandled_exception(self):
+        """Return the shared gateway for exceptions leaving the function."""
+        if self.exception_exit_node is None:
+            self.exception_exit_node = self.new_node(
+                "EXCEPTION EXIT",
+                shape="diamond",
+                color="mistyrose",
+                global_node=True,
+            )
+
+        if self.unhandled_exception_node is None:
+            self.unhandled_exception_node = self.new_node(
+                "UNHANDLED EXCEPTION",
+                color="lightcoral",
+                global_node=True,
+            )
+            self.connect(
+                [(self.exception_exit_node, None)],
+                self.unhandled_exception_node,
+            )
+
+        return self.exception_exit_node
+
+    def _route_raise(self, incoming):
+        if self.exception_stack:
+            target, target_depth = self.exception_stack[-1]
+            self.exception_incoming[target] = True
+        else:
+            target, target_depth = self._unhandled_exception(), 0
+
+        exceptional_incoming = [
+            (source, label or "EXCEPTION")
+            for source, label in incoming
+        ]
+
+        self._run_finalizers(
+            exceptional_incoming,
+            target_depth,
+            lambda exits: self.connect(
+                exits, target, exceptional=True
+            ),
+        )
+
+    def _may_raise_implicitly(self, expressions):
+        """
+        Detect operations that may raise implicitly.
+
+        basic:
+            Only explicit raise statements are modelled.
+
+        standard:
+            Function calls, attribute access and subscription.
+
+        comprehensive:
+            Standard operations plus arithmetic, comparisons,
+            comprehensions, generators and asynchronous expressions.
+        """
+        if self.exception_level == "basic":
+            return False
+
+        standard_nodes = (
+            ast.Call,
+            ast.Attribute,
+            ast.Subscript,
+        )
+
+        comprehensive_nodes = standard_nodes + (
+            ast.BinOp,
+            ast.UnaryOp,
+            ast.Compare,
+            ast.Await,
+            ast.YieldFrom,
+            ast.ListComp,
+            ast.SetComp,
+            ast.DictComp,
+            ast.GeneratorExp,
+            ast.FormattedValue,
+        )
+
+        risky_nodes = (
+            standard_nodes
+            if self.exception_level == "standard"
+            else comprehensive_nodes
+        )
+
+        for expression in expressions:
+            if expression is None:
+                continue
+
+            if any(
+                isinstance(node, risky_nodes)
+                for node in ast.walk(expression)
+            ):
+                return True
+
+        return False
+
+    def _route_implicit_exception(self, source_node, expressions):
+        """Add a possible exceptional path without removing normal flow."""
+        if self._may_raise_implicitly(expressions):
+            self._route_raise([(source_node, "POSSIBLE EXCEPTION")])
+
+    def _statement_expressions(self, statement):
+        """Extract direct expression fields from a simple statement."""
+        expressions = []
+
+        for _, value in ast.iter_fields(statement):
+            if isinstance(value, ast.expr):
+                expressions.append(value)
+            elif isinstance(value, list):
+                expressions.extend(
+                    item for item in value if isinstance(item, ast.expr)
+                )
+
+        return expressions
+
+    def _build_try(self, statement, incoming, loop_context):
+        dispatch = self.new_node(
+            "EXCEPTION DISPATCH", shape="diamond", color="mistyrose"
+        )
+        self.exception_incoming[dispatch] = False
+
+        outer_exception = (
+            self.exception_stack[-1] if self.exception_stack else None
+        )
+        has_finally = bool(statement.finalbody)
+        frame = None
+        if has_finally:
+            frame = {
+                "body": statement.finalbody,
+                "exception_target": outer_exception,
+                "requests": [],
+            }
+            self.finally_stack.append(frame)
+
+        # Exceptions raised in the try body first converge on a gateway
+        # inside the TRY cluster. A single edge then reaches the dispatcher.
+        exception_gateway = []
+        body_exits = self.build_cluster(
+            statement.body,
+            incoming,
+            "TRY",
+            "aliceblue",
+            loop_context,
+            exception_gateway=exception_gateway,
+        )
+
+        if exception_gateway:
+            gateway = exception_gateway[0]
+            if self.exception_incoming.get(gateway, False):
+                self.exception_incoming[dispatch] = True
+                self.connect(
+                    [(gateway, "EXCEPTION")],
+                    dispatch,
+                    exceptional=True,
+                    layout_constraint=True,
+                )
+
+        # The else suite is reached only by normal completion of the try body.
+        if statement.orelse:
+            else_exception_gateway = [] if has_finally else None
+
+            if outer_exception is not None:
+                self.exception_stack.append(outer_exception)
+
+            try:
+                normal_try_exits = self.build_cluster(
+                    statement.orelse,
+                    body_exits,
+                    "TRY ELSE",
+                    "honeydew",
+                    loop_context,
+                    exception_gateway=else_exception_gateway,
+                )
+            finally:
+                if outer_exception is not None:
+                    self.exception_stack.pop()
+
+            # Aggregate exceptions locally before scheduling the shared
+            # finally suite. Exceptions in TRY ELSE are not handled by
+            # this try statement's except clauses.
+            if (
+                else_exception_gateway
+                and self.exception_incoming.get(
+                    else_exception_gateway[0], False
+                )
+            ):
+                self._route_raise(
+                    [(else_exception_gateway[0], "EXCEPTION")]
+                )
+        else:
+            normal_try_exits = body_exits
+
+        handler_exits = []
+        has_bare_handler = False
+        for handler in statement.handlers:
+            if handler.type is None:
+                handler_label = "EXCEPT"
+                has_bare_handler = True
+            else:
+                handler_label = f"EXCEPT {ast.unparse(handler.type)}"
+            if handler.name:
+                handler_label += f" as {handler.name}"
+
+            handler_entry = self.new_node(handler_label, color="mistyrose")
+            self.connect(
+                [(dispatch, handler_label)],
+                handler_entry,
+                exceptional=True,
+                layout_constraint=True,
+            )
+
+            handler_exception_gateway = [] if has_finally else None
+
+            if outer_exception is not None:
+                self.exception_stack.append(outer_exception)
+
+            try:
+                exits = self.build_cluster(
+                    handler.body,
+                    [(handler_entry, None)],
+                    f"HANDLER: {handler_label}",
+                    "mistyrose",
+                    loop_context,
+                    exception_gateway=handler_exception_gateway,
+                )
+            finally:
+                if outer_exception is not None:
+                    self.exception_stack.pop()
+
+            # Exceptions raised by a handler are not caught by sibling
+            # handlers. Route its local gateway through the shared finally.
+            if (
+                handler_exception_gateway
+                and self.exception_incoming.get(
+                    handler_exception_gateway[0], False
+                )
+            ):
+                self._route_raise(
+                    [(handler_exception_gateway[0], "EXCEPTION")]
+                )
+
+            handler_exits.extend(exits)
+
+        # A typed-handler dispatch may fail to match. That path still executes
+        # this try statement's finally suite before propagating outward.
+        if self.exception_incoming[dispatch] and not has_bare_handler:
+            propagate = self.new_node(
+                "PROPAGATE EXCEPTION", color="lightcoral"
+            )
+            self.connect(
+                [(dispatch, "NO MATCH")],
+                propagate,
+                exceptional=True,
+            )
+            if outer_exception is not None:
+                target, target_depth = outer_exception
+                self.exception_incoming[target] = True
+            else:
+                target, target_depth = self._unhandled_exception(), 0
+            self._run_finalizers(
+                [(propagate, "EXCEPTION")],
+                target_depth,
+                lambda exits: self.connect(
+                    exits, target, exceptional=True
+                ),
+            )
+
+        normal_exits = normal_try_exits + handler_exits
+
+        if has_finally:
+            # Normal completion is another continuation of the same shared
+            # cleanup suite.  Its result is captured for the enclosing block.
+            normal_result = []
+            if normal_exits:
+                frame["requests"].append(
+                    (
+                        list(normal_exits),
+                        len(self.finally_stack),
+                        lambda exits: normal_result.extend(exits),
+                    )
+                )
+
+            popped = self.finally_stack.pop()
+            assert popped is frame
+            self._build_shared_finally(frame, loop_context)
+            normal_exits = normal_result
+
+        return normal_exits
+
+    def build_block(self, statements, incoming, loop_context=None):
+        previous_loop = getattr(self, "_active_loop", None)
+        self._active_loop = loop_context
+        try:
+            for statement in statements:
+                if isinstance(statement, ast.If):
+                    condition = ast.unparse(statement.test)
+                    condition_node = self.new_node(
+                        f"IF: {condition}", shape="diamond", color="lightyellow"
+                    )
+                    self.connect(incoming, condition_node)
+                    self._route_implicit_exception(
+                        condition_node, [statement.test]
+                    )
+                    true_exits = self.build_cluster(
+                        statement.body, [(condition_node, "TRUE")],
+                        f"TRUE: {condition}", "honeydew", loop_context
+                    )
+                    false_exits = self.build_cluster(
+                        statement.orelse, [(condition_node, "FALSE")],
+                        f"FALSE: {condition}", "mistyrose", loop_context
+                    )
+                    incoming = true_exits + false_exits
+
+                elif isinstance(statement, ast.While):
+                    condition = ast.unparse(statement.test)
+                    condition_node = self.new_node(
+                        f"WHILE: {condition}", shape="diamond", color="lightyellow"
+                    )
+                    self.connect(incoming, condition_node)
+                    self._route_implicit_exception(
+                        condition_node, [statement.test]
+                    )
+                    current_loop = {
+                        "breaks": [],
+                        "continue_target": condition_node,
+                        "finally_depth": len(self.finally_stack),
+                    }
+                    body_exits = self.build_cluster(
+                        statement.body, [(condition_node, "TRUE")],
+                        f"WHILE BODY: {condition}", "honeydew", current_loop
+                    )
+                    self.connect(body_exits, condition_node)
+                    false_exits = self.build_cluster(
+                        statement.orelse, [(condition_node, "FALSE")],
+                        f"WHILE ELSE: {condition}", "mistyrose", loop_context
+                    )
+                    incoming = false_exits + current_loop["breaks"]
+
+                elif isinstance(statement, ast.For):
+                    target = ast.unparse(statement.target)
+                    iterable = ast.unparse(statement.iter)
+                    iterator_node = self.new_node(
+                        f"ITERATOR: iter({iterable})", color="lightcyan"
+                    )
+                    self.connect(incoming, iterator_node)
+                    self._route_implicit_exception(
+                        iterator_node, [statement.iter]
+                    )
+                    condition_node = self.new_node(
+                        f"FOR: next item for {target}?",
+                        shape="diamond", color="lightyellow"
+                    )
+                    self.graph.edge(iterator_node, condition_node)
+                    current_loop = {
+                        "breaks": [],
+                        "continue_target": condition_node,
+                        "finally_depth": len(self.finally_stack),
+                    }
+                    body_exits = self.build_cluster(
+                        statement.body, [(condition_node, "TRUE")],
+                        f"FOR BODY: {target} in {iterable}", "honeydew",
+                        current_loop,
+                        entry_label=f"{target} = next item",
+                        entry_color="lightblue",
+                    )
+                    self.connect(body_exits, condition_node)
+                    false_exits = self.build_cluster(
+                        statement.orelse, [(condition_node, "FALSE")],
+                        f"FOR ELSE: {target} in {iterable}", "mistyrose",
+                        loop_context,
+                    )
+                    incoming = false_exits + current_loop["breaks"]
+
+                elif isinstance(statement, ast.Try):
+                    incoming = self._build_try(statement, incoming, loop_context)
+
+                elif isinstance(statement, ast.Break):
+                    if loop_context is None:
+                        raise ValueError("'break' encountered outside a supported loop")
+                    node = self.new_node("BREAK", color="lightcoral")
+                    self.connect(incoming, node)
+                    self._run_finalizers(
+                        [(node, None)],
+                        loop_context["finally_depth"],
+                        lambda exits: loop_context["breaks"].extend(exits),
+                    )
+                    incoming = []
+
+                elif isinstance(statement, ast.Continue):
+                    if loop_context is None:
+                        raise ValueError("'continue' encountered outside a supported loop")
+                    node = self.new_node("CONTINUE", color="lightblue")
+                    self.connect(incoming, node)
+                    self._run_finalizers(
+                        [(node, None)],
+                        loop_context["finally_depth"],
+                        lambda exits: self.connect(
+                            [
+                                (source, "NEXT ITERATION")
+                                for source, _ in exits
+                            ],
+                            loop_context["continue_target"],
+                        ),
+                    )
+                    incoming = []
+
+                elif isinstance(statement, ast.Return):
+                    value = (
+                        ast.unparse(statement.value)
+                        if statement.value is not None else "None"
+                    )
+                    node = self.new_node(f"RETURN: {value}", color="lightblue")
+                    self.connect(incoming, node)
+                    self._route_implicit_exception(
+                        node, [statement.value]
+                    )
+                    self._run_finalizers(
+                        [(node, None)], 0,
+                        lambda exits: self.connect(exits, "exit"),
+                    )
+                    incoming = []
+
+                elif isinstance(statement, ast.Raise):
+                    value = ast.unparse(statement) if statement.exc else "raise"
+                    node = self.new_node(f"RAISE: {value}", color="lightcoral")
+                    self.connect(incoming, node)
+                    self._route_raise([(node, None)])
+                    incoming = []
+
+                else:
+                    label = ast.unparse(statement)
+                    node = self.new_node(label, color="white")
+                    self.connect(incoming, node)
+                    self._route_implicit_exception(
+                        node, self._statement_expressions(statement)
+                    )
+                    incoming = [(node, None)]
+            return incoming
+        finally:
+            self._active_loop = previous_loop
+
+    def build(self, function):
+        remaining = self.build_block(function.body, [("entry", None)])
         self.connect(remaining, "exit")
-
-
-
         return self.graph
-
-
-
-
-
 
 
 def find_functions(tree):
@@ -1680,7 +1556,7 @@ def main():
 
             cfg_filename,
 
-            cleanup=True
+            cleanup=False
 
         )
 

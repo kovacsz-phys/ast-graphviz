@@ -356,3 +356,360 @@ def separate_contexts(groups):
     }
 
     assert destinations == expected_destinations
+
+
+# --------------------------------------------------
+# TEST 6: FOR loop ELSE clauses
+# --------------------------------------------------
+
+def test_for_else_runs_after_normal_completion():
+
+    source = """
+def for_else(items):
+    total = 0
+
+    for item in items:
+        total += item
+    else:
+        total += 100
+
+    return total
+"""
+
+    labels, edges = build_graph(source)
+
+    assert_edge(
+        labels,
+        edges,
+        "FOR: next item for item?",
+        "total += 100",
+        "FALSE"
+    )
+
+    assert_edge(
+        labels,
+        edges,
+        "total += 100",
+        "RETURN: total"
+    )
+
+
+def test_for_else_is_skipped_when_break_executes():
+
+    source = """
+def for_break_else(items):
+    total = 0
+
+    for item in items:
+        if item == 5:
+            break
+
+        total += item
+    else:
+        total += 100
+
+    return total
+"""
+
+    labels, edges = build_graph(source)
+
+    # The break must bypass the ELSE block.
+    assert_edge(
+        labels,
+        edges,
+        "BREAK",
+        "RETURN: total"
+    )
+
+    break_id = node_id(labels, "BREAK")
+    else_id = node_id(labels, "total += 100")
+
+    assert not any(
+        source_id == break_id and target_id == else_id
+        for source_id, target_id, _ in edges
+    )
+
+    # Normal loop termination must still enter ELSE.
+    assert_edge(
+        labels,
+        edges,
+        "FOR: next item for item?",
+        "total += 100",
+        "FALSE"
+    )
+
+
+def test_for_else_runs_after_continue_and_exhaustion():
+
+    source = """
+def for_continue_else(items):
+    total = 0
+
+    for item in items:
+        if item < 0:
+            continue
+
+        total += item
+    else:
+        total += 100
+
+    return total
+"""
+
+    labels, edges = build_graph(source)
+
+    # Continue starts another iteration.
+    assert_edge(
+        labels,
+        edges,
+        "CONTINUE",
+        "FOR: next item for item?",
+        "NEXT ITERATION"
+    )
+
+    # Exhausting the loop eventually enters ELSE.
+    assert_edge(
+        labels,
+        edges,
+        "FOR: next item for item?",
+        "total += 100",
+        "FALSE"
+    )
+
+
+# --------------------------------------------------
+# TEST 7: WHILE loop ELSE clauses
+# --------------------------------------------------
+
+def test_while_else_runs_after_normal_termination():
+
+    source = """
+def while_else(item):
+    total = 0
+
+    while item < 3:
+        item += 1
+        total += item
+    else:
+        total += 100
+
+    return total
+"""
+
+    labels, edges = build_graph(source)
+
+    assert_edge(
+        labels,
+        edges,
+        "WHILE: item < 3",
+        "total += 100",
+        "FALSE"
+    )
+
+    assert_edge(
+        labels,
+        edges,
+        "total += 100",
+        "RETURN: total"
+    )
+
+
+def test_while_else_is_skipped_when_break_executes():
+
+    source = """
+def while_break_else(item):
+    total = 0
+
+    while item < 10:
+        if item == 5:
+            break
+
+        item += 1
+    else:
+        total += 100
+
+    return total
+"""
+
+    labels, edges = build_graph(source)
+
+    # Break must bypass the ELSE block.
+    assert_edge(
+        labels,
+        edges,
+        "BREAK",
+        "RETURN: total"
+    )
+
+    break_id = node_id(labels, "BREAK")
+    else_id = node_id(labels, "total += 100")
+
+    assert not any(
+        source_id == break_id and target_id == else_id
+        for source_id, target_id, _ in edges
+    )
+
+    # Normal termination enters ELSE.
+    assert_edge(
+        labels,
+        edges,
+        "WHILE: item < 10",
+        "total += 100",
+        "FALSE"
+    )
+
+
+def test_while_else_runs_after_continue_and_termination():
+
+    source = """
+def while_continue_else(item):
+    total = 0
+
+    while item < 3:
+        item += 1
+
+        if item == 2:
+            continue
+
+        total += item
+    else:
+        total += 100
+
+    return total
+"""
+
+    labels, edges = build_graph(source)
+
+    assert_edge(
+        labels,
+        edges,
+        "CONTINUE",
+        "WHILE: item < 3",
+        "NEXT ITERATION"
+    )
+
+    assert_edge(
+        labels,
+        edges,
+        "WHILE: item < 3",
+        "total += 100",
+        "FALSE"
+    )
+
+
+# --------------------------------------------------
+# TEST 8: Nested FOR loop ELSE clauses
+# --------------------------------------------------
+
+def test_nested_for_else_clauses_are_independent():
+
+    source = """
+def nested_for_else(groups):
+    total = 0
+
+    for group in groups:
+        for item in group:
+            total += item
+        else:
+            total += 100
+
+    else:
+        total += 1000
+
+    return total
+"""
+
+    labels, edges = build_graph(source)
+
+    # Inner loop exhaustion enters the inner ELSE.
+    assert_edge(
+        labels,
+        edges,
+        "FOR: next item for item?",
+        "total += 100",
+        "FALSE"
+    )
+
+    # Outer loop exhaustion enters the outer ELSE.
+    assert_edge(
+        labels,
+        edges,
+        "FOR: next item for group?",
+        "total += 1000",
+        "FALSE"
+    )
+
+    # Both ELSE blocks eventually lead towards the return.
+    assert_edge(
+        labels,
+        edges,
+        "total += 1000",
+        "RETURN: total"
+    )
+
+
+# --------------------------------------------------
+# TEST 9: Nested WHILE loop ELSE and BREAK
+# --------------------------------------------------
+
+def test_inner_while_break_bypasses_only_inner_else():
+
+    source = """
+def nested_while_else():
+    i = 0
+    total = 0
+
+    while i < 2:
+        j = 0
+
+        while j < 2:
+            break
+        else:
+            total += 10
+
+        total += 1
+        i += 1
+
+    else:
+        total += 100
+
+    return total
+"""
+
+    labels, edges = build_graph(source)
+
+    # The inner loop's BREAK exits to the statement
+    # following the inner loop.
+    assert_edge(
+        labels,
+        edges,
+        "BREAK",
+        "total += 1"
+    )
+
+    break_id = node_id(labels, "BREAK")
+    inner_else_id = node_id(labels, "total += 10")
+
+    # BREAK must not enter the inner ELSE.
+    assert not any(
+        source_id == break_id and target_id == inner_else_id
+        for source_id, target_id, _ in edges
+    )
+
+    # Normal termination of the inner loop enters its ELSE.
+    assert_edge(
+        labels,
+        edges,
+        "WHILE: j < 2",
+        "total += 10",
+        "FALSE"
+    )
+
+    # Normal termination of the outer loop enters its ELSE.
+    assert_edge(
+        labels,
+        edges,
+        "WHILE: i < 2",
+        "total += 100",
+        "FALSE"
+    )
