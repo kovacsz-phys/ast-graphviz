@@ -880,6 +880,16 @@ def f():
     # enclosing TRY and execute its FINALLY suite.
     assert has_path(edges, raise_nodes[0], outer_cleanup)
 
+    # The exception must propagate only after the outer cleanup completes.
+    unhandled = unique_node(labels, "UNHANDLED EXCEPTION")
+    assert has_path(edges, outer_cleanup, unhandled)
+
+    # The inner exception must not bypass the outer FINALLY suite.
+    assert not any(
+        source == raise_nodes[0] and target == unhandled
+        for source, target, _ in edges
+    )
+
 
 
 
